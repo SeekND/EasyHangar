@@ -418,9 +418,11 @@
   // What the store's own name prefix says, used only when the contents say nothing
   const PREFIX_CATEGORY = { Paints: 'Paints', Upgrade: 'Upgrades', 'Standalone Ships': 'Ships', 'Standalone Ship': 'Ships', Packs: 'Ships', Package: 'Game packages' };
   // Order the categories appear in on cards and in the filter
-  // A bundle is any pledge holding more than one item (insurance, hangars and other extras
-  // do not count). It is filed under Bundles on top of the categories of what is inside.
+  // A bundle is a pledge of several items (insurance, hangars and other extras do not count)
+  // that either mixes kinds, such as a paint with a rifle, or is sold as a bundle, pack, kit
+  // or package. It is filed under Bundles on top of the categories of what is inside.
   const BUNDLES = 'Bundles';
+  const NAMED_BUNDLE = /\b(bundle|packs?|kit|package)\b/i;
   const CATEGORY_ORDER = [BUNDLES, 'Ships', 'Game packages', 'Upgrades', 'Paints', 'Ship components', 'Armour', 'Clothing', 'Weapons & tools', 'Decorations', 'Credits', 'Other'];
 
   // Category of one item: from RSI's label where that is specific, else from its name.
@@ -471,7 +473,10 @@
   function fileItems(entries, name, pictureOf) {
     const cats = categoriesOf(entries, name);
     const facetItems = categoryItems(entries, pictureOf);
-    const bundle = facetItems[''].length > 1;
+    // Several items alone is not enough: a five-piece armour set or a pair of flight blades
+    // is one thing sold in parts. A bundle mixes different kinds of items, or calls itself one.
+    const several = facetItems[''].length > 1;
+    const bundle = several && (cats.length > 1 || NAMED_BUNDLE.test(name || ''));
     if (bundle) facetItems[BUNDLES] = facetItems[''];
     return { cats, facets: bundle ? [BUNDLES, ...cats] : cats, facetItems };
   }
