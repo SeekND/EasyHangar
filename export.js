@@ -2,7 +2,8 @@
  * EasyHangar exporter
  *
  * Runs on robertsspaceindustries.com, in your own browser, with whatever account is signed in
- * there. It reads your hangar and buy-back pages (GET requests only), changes nothing in the
+ * there. It reads your hangar and buy-back pages, plus the upgrade history of upgraded pledges
+ * (the same list RSI shows behind its "Upgrades" button). It is read-only: it changes nothing in the
  * account, and uploads nothing: the result goes to a file in your Downloads folder and, when the
  * EasyHangar page is open, straight to that tab.
  *
@@ -270,6 +271,9 @@
         canGift: hasAction('js-gift'),
         canUpgrade: hasAction('js-apply-upgrade'),
         canRename: hasAction('js-rename-ship'),
+        // RSI marks a pledge whose ship was changed by ship upgrades. The pledge keeps its
+        // original name and picture, so the history is fetched separately (see readUpgrades).
+        upgraded: !!li.querySelector('h3.upgraded, span.upgraded, a.js-upgrade-log'),
         actions,
         buybackable: hidden(li, 'js-pledge-not-buybackable') !== '1',
         lastAlpha: hidden(li, 'js-pledge-last-alpha') === '1',
@@ -313,6 +317,92 @@
     }
 
     // One row per ship, carrying the details of the pledge it lives in
+    // ---------------------------------------------------------- upgrade history
+    // An upgraded pledge still carries the name of the ship it started as. RSI shows what
+    // happened to it behind the pledge's "Upgrades" button; this asks for the same list through
+    // RSI's own page function, so the script handles nothing about the session itself.
+    // Resolves null when that function is not on the page or does not answer.
+    function upgradeLog(pledgeId) {
+      return new Promise((resolve) => {
+        const api = window.RSI && window.RSI.Api && window.RSI.Api.Account;
+        if (!api || typeof api.upgradeLog !== 'function') { resolve(null); return; }
+        const timer = setTimeout(() => resolve(null), 15000);
+        try {
+          api.upgradeLog((r) => {
+            clearTimeout(timer);
+            resolve(r && r.success && r.data ? String(r.data.rendered || '') : null);
+          }, { pledge_id: pledgeId });
+        } catch (e) {
+          clearTimeout(timer);
+          resolve(null);
+        }
+      });
+    }
+
+    // One line of RSI's log -> one step. Returned oldest first. RSI has worded these lines
+    // three ways over the years:
+    //   "Upgrade applied: #85864596 Upgrade - Constellation Aquila to Asgard Warbond Edition, new value: $245.00 USD"
+    //   "Upgrade applied: #41037693 Ship Upgrades - Constellation Andromeda to Redeemer Upgrade, new value: $220.00 USD"
+    //   "Upgrade applied: #68698357 F7A Hornet Mk II Upgrade, new value: $160.00 USD"   (no starting ship)
+    function parseUpgradeLog(html) {
+      const doc = new DOMParser().parseFromString('<div>' + html + '</div>', 'text/html');
+      const steps = [];
+      doc.querySelectorAll('.row').forEach((row) => {
+        const line = text(row, 'span');
+        if (!line) return;
+        const label = row.querySelector('label');
+        const step = { whenText: label && label.firstChild ? clean(label.firstChild.textContent) : '', text: line };
+        steps.push(step);
+        const m = /Upgrade applied:\s*#(\d+)\s*(.+?)\s*,\s*new value:\s*(.+)$/i.exec(line);
+        if (!m) return;
+        const value = money(m[3]);
+        step.upgradeId = m[1];
+        step.newValue = value.amount;
+        step.newValueCurrency = value.currency;
+        const pair = /^(?:Ship Upgrades?|Upgrade) - (.+?) to (.+?)(?: (\w+) Edition| Upgrade)?$/i.exec(m[2]);
+        const named = pair ? null : /^(.+?) Upgrade$/i.exec(m[2]);
+        if (pair) {
+          step.from = pair[1];
+          step.to = pair[2];
+          step.edition = pair[3] || '';
+        } else if (named) {
+          step.from = '';
+          step.to = named[1];
+          step.edition = '';
+        }
+      });
+      steps.reverse();
+      // A line that does not name its starting ship starts where the step before it ended
+      let previous = '';
+      for (const step of steps) {
+        if (!step.to) continue;
+        if (!step.from) step.from = previous;
+        previous = step.to;
+      }
+      return steps;
+    }
+
+    // Fills in upgrades and originalShip on every upgraded pledge; returns how many were read
+    async function readUpgrades(pledges, report) {
+      const todo = pledges.filter((p) => p.upgraded);
+      let read = 0;
+      for (let i = 0; i < todo.length; i++) {
+        checkCancel();
+        report(i + 1, todo.length);
+        const html = await upgradeLog(todo[i].id);
+        // Not available on this page: no point asking for the rest
+        if (html === null && read === 0 && i >= 2) break;
+        if (html === null) continue;
+        read++;
+        todo[i].upgrades = parseUpgradeLog(html);
+        // Empty when RSI's first log line does not say what the pledge started as
+        const first = todo[i].upgrades.find((u) => u.to);
+        todo[i].originalShip = first ? first.from : '';
+        await sleep(DELAY_MS);
+      }
+      return { total: todo.length, read };
+    }
+
     function flattenShips(pledges) {
       const ships = [];
       for (const p of pledges) {
@@ -321,9 +411,17 @@
           ...p.alsoContains.filter(isInsurance),
         ];
         const shipItems = p.items.filter((i) => i.kind === 'Ship');
+        // Which ship the upgrades produced: the only ship, or in a pack the one the last upgrade names
+        const steps = (p.upgrades || []).filter((u) => u.to);
+        const lastTo = steps.length ? clean(steps[steps.length - 1].to).toLowerCase() : '';
+        const isUpgraded = (s) => !!p.upgraded && (shipItems.length === 1 || clean(s.title).toLowerCase() === lastTo);
         for (const s of shipItems) {
           ships.push({
             name: s.title,
+            upgraded: isUpgraded(s),
+            // The ship this pledge started as, before any upgrades
+            upgradedFrom: isUpgraded(s) ? p.originalShip || '' : '',
+            upgradeCount: isUpgraded(s) ? steps.length : 0,
             customName: s.customName || '',
             manufacturer: s.manufacturer,
             manufacturerCode: s.manufacturerCode,
@@ -609,6 +707,7 @@
       try {
         setStatus(step(1, 'reading your hangar'), 0);
         const hangar = await readHangar((page, last) => setStatus(step(1, 'hangar page ' + outOf(page, last)), last ? page / last : null));
+        const upgradeLogs = await readUpgrades(hangar.pledges, (n, total) => setStatus(step(1, 'upgrade history ' + outOf(n, total)), total ? n / total : null));
         const ships = flattenShips(hangar.pledges);
 
         let buybacks = [];
@@ -631,10 +730,13 @@
         }
 
         const out = {
-          exporterVersion: 2,
+          exporterVersion: 3,
           exportedAt: new Date().toISOString(),
           source: location.origin + HANGAR_URL,
           pagesRead: hangar.pagesRead,
+          // Upgraded pledges, and for how many of them the upgrade history could be read
+          upgradedPledgeCount: upgradeLogs.total,
+          upgradeHistoriesRead: upgradeLogs.read,
           pledgeCount: hangar.pledges.length,
           shipCount: ships.length,
           buybackSource: location.origin + BUYBACK_URL,

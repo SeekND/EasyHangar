@@ -20,7 +20,8 @@ Open **https://seeknd.github.io/EasyHangar/** and follow the three steps shown t
 
 - The exporter runs in your own browser, on the RSI website, with the account you are signed
   in to. It never sees your password.
-- It only reads your hangar and buy-back pages. It changes nothing in your account.
+- It only reads your hangar and buy-back pages, and the upgrade history of upgraded pledges
+  (the list behind RSI's own "Upgrades" button). It changes nothing in your account.
 - Nothing is uploaded. The result goes from the RSI tab to the EasyHangar tab inside your
   browser, and a copy is saved as `EasyHangar-<date>.json` in your Downloads folder.
 - The page remembers your hangar in that browser only.

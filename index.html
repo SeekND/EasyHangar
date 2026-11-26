@@ -94,6 +94,7 @@
   .chip { font-size: 11.5px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
   .chip.lti { color: var(--good); border-color: currentColor; }
   .chip.long { color: var(--warn); border-color: currentColor; }
+  .chip.upgraded { color: var(--accent); border-color: currentColor; cursor: help; }
   .card .foot { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: auto; padding-top: 8px; }
   .card .value { font-weight: 600; font-variant-numeric: tabular-nums; }
   .card .date { color: var(--muted); font-size: 12px; white-space: nowrap; }
@@ -243,7 +244,7 @@
       <p><strong>Where is my data kept?</strong> Only on your computer. A copy is saved as a file named like <code>EasyHangar-2026-11-13.json</code> in your browser's Downloads folder (Ctrl+J shows it), and this page remembers your hangar in this browser. To open a saved file later, press <strong>Load a file</strong> at the top.</p>
       <p><strong>Bookmark not working?</strong> <button id="copyScript" type="button">Copy the script instead</button> Then on the RSI page press F12, open the Console tab, paste and press Enter. Chrome and Edge may first ask you to type <code>allow pasting</code>.</p>
       <textarea id="scriptBox" class="script-box" readonly hidden aria-label="Export script"></textarea>
-      <p class="fine">Nothing is uploaded anywhere. EasyHangar only reads your own hangar and buy-back pages, changes nothing in your account, and never sees your password.</p>
+      <p class="fine">Nothing is uploaded anywhere. EasyHangar only reads your own hangar and buy-back pages and the upgrade history of upgraded pledges. It changes nothing in your account and never sees your password.</p>
     </div>
   </details>
   <p id="notice" class="notice" role="status" hidden></p>
@@ -417,7 +418,10 @@
   // What the store's own name prefix says, used only when the contents say nothing
   const PREFIX_CATEGORY = { Paints: 'Paints', Upgrade: 'Upgrades', 'Standalone Ships': 'Ships', 'Standalone Ship': 'Ships', Packs: 'Ships', Package: 'Game packages' };
   // Order the categories appear in on cards and in the filter
-  const CATEGORY_ORDER = ['Ships', 'Game packages', 'Upgrades', 'Paints', 'Ship components', 'Armour', 'Clothing', 'Weapons & tools', 'Decorations', 'Credits', 'Other'];
+  // A bundle is any pledge holding more than one item (insurance, hangars and other extras
+  // do not count). It is filed under Bundles on top of the categories of what is inside.
+  const BUNDLES = 'Bundles';
+  const CATEGORY_ORDER = [BUNDLES, 'Ships', 'Game packages', 'Upgrades', 'Paints', 'Ship components', 'Armour', 'Clothing', 'Weapons & tools', 'Decorations', 'Credits', 'Other'];
 
   // Category of one item: from RSI's label where that is specific, else from its name.
   // Returns null for extras (insurance, hangars, game downloads) and '' when nothing matches.
@@ -459,6 +463,17 @@
       if (c) (byCat[c] = byCat[c] || []).push(item);
     }
     return byCat;
+  }
+
+  // Everything the filter needs to know about one pledge: its content categories, the filter
+  // values it answers to (those, plus Bundles when it holds several items), and its items
+  // listed under each of them.
+  function fileItems(entries, name, pictureOf) {
+    const cats = categoriesOf(entries, name);
+    const facetItems = categoryItems(entries, pictureOf);
+    const bundle = facetItems[''].length > 1;
+    if (bundle) facetItems[BUNDLES] = facetItems[''];
+    return { cats, facets: bundle ? [BUNDLES, ...cats] : cats, facetItems };
   }
 
   // RSI lists many bundle contents as plain text, with no picture. Where the same item shows
@@ -508,6 +523,25 @@
   const pledgeSearch = (p) => p ? [p.name, p.contains, ...(p.items || []).map((i) => i.title), ...(p.alsoContains || [])] : [];
   const buybackSearch = (b) => b ? [b.name, b.contained, ...(b.ships || []).map((s) => s.name), ...(b.alsoContains || [])] : [];
 
+  // Ship upgrades applied to a pledge, oldest first (only in exports that recorded them)
+  const upgradeSteps = (p) => ((p && p.upgrades) || []).filter((u) => u.to);
+  // The ship an upgraded pledge holds now: its only ship, or in a pack the one the last
+  // upgrade names. Null for a pledge that was not upgraded.
+  function currentShip(p) {
+    if (!p.upgraded) return null;
+    const ships = (p.items || []).filter((i) => i.kind === 'Ship');
+    if (ships.length === 1) return ships[0];
+    const steps = upgradeSteps(p);
+    const last = steps.length ? normName(steps[steps.length - 1].to) : '';
+    return ships.find((s) => normName(s.title) === last) || null;
+  }
+  // What the "Upgraded" tag says on mouse-over
+  function upgradeTip(r) {
+    // RSI's log does not always name the starting ship; the pledge's own name is the next best thing
+    if (!r.upgradedFrom) return 'Upgraded. Bought as “' + r.boughtAs + '”';
+    return 'Upgraded from ' + r.upgradedFrom + (r.upgradeCount > 1 ? ', in ' + r.upgradeCount + ' upgrades' : '');
+  }
+
   function buildRows(data) {
     const pledgeById = new Map((data.pledges || []).map((p) => [p.id, p]));
     const buybackById = new Map((data.buybacks || []).map((b) => [b.id, b]));
@@ -525,20 +559,28 @@
         date: s.created,
         insurance: s.insurance || [],
         giftable: !!s.canGift,
+        upgraded: !!s.upgraded, upgradedFrom: s.upgradedFrom || '', upgradeCount: s.upgradeCount || 0,
+        boughtAs: splitName(s.pledgeName)[1] || s.pledgeName,
+        ownPicture: !!s.upgraded,
         ownerKey: s.pledgeId,
         detail: { type: 'pledge', ref: pledgeById.get(s.pledgeId) || null },
       }, pledgeSearch(pledgeById.get(s.pledgeId)))),
 
       pledges: (data.pledges || []).map((p) => {
         const rest = splitName(p.name)[1];
-        const cats = categoriesOf(pledgeEntries(p), p.name);
+        const { cats, facets, facetItems } = fileItems(pledgeEntries(p), p.name, pictureOf);
+        // An upgraded pledge keeps the name and picture of the ship it started as. Show the
+        // ship it holds now instead; the starting ship goes on the "Upgraded" tag.
+        const now = currentShip(p);
         return finish({
-          title: rest || p.name,
+          title: now ? now.title : rest || p.name,
           note: '',
           sub: [cats.join(', '), p.contains].filter(Boolean).join(' · '),
-          facets: cats,
-          facetItems: categoryItems(pledgeEntries(p), pictureOf),
-          image: p.image,
+          cats, facets, facetItems,
+          image: (now && now.image) || p.image,
+          upgraded: !!p.upgraded, upgradedFrom: p.originalShip || '', upgradeCount: upgradeSteps(p).length,
+          boughtAs: rest || p.name,
+          ownPicture: !!(now && now.image),
           value: p.value, currency: p.valueCurrency,
           valueNote: '',
           date: p.created,
@@ -567,13 +609,12 @@
 
       buybacks: (data.buybacks || []).map((b) => {
         const rest = splitName(b.name)[1];
-        const cats = categoriesOf(buybackEntries(b), b.name);
+        const { cats, facets, facetItems } = fileItems(buybackEntries(b), b.name, pictureOf);
         return finish({
           title: rest || b.name,
           note: '',
           sub: [cats.join(', '), b.contained !== rest && b.contained !== b.name ? b.contained : ''].filter(Boolean).join(' · '),
-          facets: cats,
-          facetItems: categoryItems(buybackEntries(b), pictureOf),
+          cats, facets, facetItems,
           image: b.image || b.storeImage,
           value: b.price == null ? null : b.price, currency: b.priceCurrency || '',
           valueNote: '',
@@ -717,7 +758,9 @@
     // While a category is the active filter, show the picture of the item in that category
     // (the paint inside a bundle, say). The pledge's own picture is the fallback, both when
     // that item has no picture and when its picture fails to load.
-    const withPicture = state[current].facet ? filteredItems(r).find((i) => i.image) : null;
+    // (not for Bundles: that filter is about the whole pledge, so its own picture stays)
+    const facet = state[current].facet;
+    const withPicture = facet && facet !== BUNDLES ? filteredItems(r).find((i) => i.image) : null;
     const filtered = withPicture ? withPicture.image : '';
     return el('div', { class: 'thumb' },
       picture([sharper(filtered), filtered, sharper(r.image), r.image], { loading: 'lazy', decoding: 'async' }),
@@ -734,11 +777,12 @@
     // kit listed under Clothing shows the hat and T-shirt that come with it
     const facet = state[current].facet;
     let matched = '';
-    if (facet && r.facetItems && r.facets.length > 1) {
+    if (facet && facet !== BUNDLES && r.facetItems && r.cats.length > 1) {
       const names = filteredItems(r).map((i) => i.title);
       if (names.length) matched = facet + ': ' + names.slice(0, 3).join(', ') + (names.length > 3 ? ' and ' + (names.length - 3) + ' more' : '');
     }
     const chips = [insChip(r)];
+    if (r.upgraded) chips.push(el('span', { class: 'chip upgraded', 'data-name': upgradeTip(r), text: 'Upgraded' }));
     if (r.giftable) chips.push(el('span', { class: 'chip', text: 'Giftable' }));
     if (r.valueNote && !inPack) chips.push(el('span', { class: 'chip', text: r.valueNote }));
     if (r.detail.ref && r.detail.ref.isUpgrade) chips.push(el('span', { class: 'chip', text: 'Upgrade' }));
@@ -929,6 +973,7 @@
     const can = [p.canGift && 'gift', p.canExchange && 'exchange for store credit', p.canUpgrade && 'upgrade', p.canRename && 'rename'].filter(Boolean);
     out.push(facts([
       ['Pledge', p.name],
+      ['Upgraded from', p.upgraded ? p.originalShip || 'Not named in RSI’s log; see the pledge name above' : ''],
       ['Value', showMoney(p.value, p.valueCurrency, p.id)],
       ['Paid with', p.paidWith],
       ['Created', fmtDate(p.created) || p.createdText],
@@ -945,6 +990,13 @@
           el('small', { text: [i.kind, i.manufacturer].filter(Boolean).join(' · ') }))))));
     }
     if (p.alsoContains && p.alsoContains.length) out.push(...section('Also contains', textList(p.alsoContains)));
+    const steps = upgradeSteps(p);
+    if (steps.length) {
+      // Oldest first: the first line starts at the ship the pledge was bought as
+      out.push(...section('Upgrade history', el('ul', { class: 'list' }, steps.map((u, i) =>
+        el('li', null, (u.from ? u.from + ' → ' : 'Upgraded to ') + u.to,
+          el('small', { text: [u.edition, u.whenText, showMoney(u.newValue, u.newValueCurrency, p.id + ':' + i)].filter(Boolean).join(' · ') }))))));
+    }
     const link = safeLink((data.source || '') + '?page=' + (p.page || 1));
     if (link) out.push(el('div', { class: 'actions' }, el('a', { class: 'btn-link', href: link, target: '_blank', rel: 'noopener noreferrer', text: 'Open My Hangar, page ' + (p.page || 1) })));
     return out;
@@ -985,7 +1037,8 @@
     $('dlgSub').textContent = [r.note, r.sub].filter(Boolean).join(' · ');
     const body = [];
     const ref = r.detail.ref;
-    const main = (ref && (ref.image || ref.storeImage)) || r.image;
+    // An upgraded pledge's own picture is still the ship it started as, so use the card's
+    const main = r.ownPicture ? r.image : (ref && (ref.image || ref.storeImage)) || r.image;
     const hero = picture([sized(main, 'slideshow'), sharper(main), main, sharper(r.image), r.image], { class: 'hero' });
     if (hero) body.push(hero);
     if (ref) body.push(...(r.detail.type === 'pledge' ? pledgeDetail(ref) : buybackDetail(ref)));
@@ -1109,8 +1162,10 @@
   }, true);
   $('lbClose').addEventListener('click', () => $('lightbox').close());
   $('lightbox').addEventListener('click', (e) => { if (e.target === $('lightbox')) $('lightbox').close(); });
-  $('grid').addEventListener('mouseover', (e) => { const m = e.target.closest('.mini'); if (m) showTip(m); });
-  $('grid').addEventListener('mouseout', (e) => { if (e.target.closest('.mini')) $('tip').hidden = true; });
+  // Small pictures and the "Upgraded" tag both carry their mouse-over text in data-name
+  const TIPPED = '.mini, .chip[data-name]';
+  $('grid').addEventListener('mouseover', (e) => { const m = e.target.closest(TIPPED); if (m) showTip(m); });
+  $('grid').addEventListener('mouseout', (e) => { if (e.target.closest(TIPPED)) $('tip').hidden = true; });
   window.addEventListener('scroll', () => { $('tip').hidden = true; }, { passive: true });
 
   $('loadBtn').addEventListener('click', () => $('fileInput').click());
