@@ -281,6 +281,7 @@
         <option value="oldest">Oldest first</option>
       </select>
       <label class="check" id="giftableWrap"><input type="checkbox" id="giftable"> Giftable only</label>
+      <label class="check" id="upgradedWrap"><input type="checkbox" id="upgradedOnly"> Upgraded only</label>
       <label class="check"><input type="checkbox" id="group"> Group duplicates</label>
       <label class="check" id="packsWrap"><input type="checkbox" id="packs"> Merge packs</label>
     </div>
@@ -688,7 +689,7 @@
   const state = {};
   const expanded = {}; // per view: which packs are open
   for (const v of VIEWS) {
-    state[v.id] = { q: '', facet: '', insurance: '', sort: v.sort, giftable: false, group: v.group, packs: v.packs };
+    state[v.id] = { q: '', facet: '', insurance: '', sort: v.sort, giftable: false, upgradedOnly: false, group: v.group, packs: v.packs };
     expanded[v.id] = new Set();
   }
 
@@ -701,7 +702,8 @@
       terms.every((t) => r.search.includes(t)) &&
       (!st.facet || r.facets.includes(st.facet)) &&
       (!st.insurance || r.ins.key === st.insurance) &&
-      (!st.giftable || r.giftable));
+      (!st.giftable || r.giftable) &&
+      (!st.upgradedOnly || r.upgraded));
 
     const groups = [];
     // Merge packs: a pack shows as one card when any of its ships passes the filters,
@@ -950,6 +952,11 @@
     $('giftable').checked = st.giftable;
     $('group').checked = st.group;
     $('giftableWrap').hidden = !view.hangar;
+    // Offered only where there is something to find: exports made before v3 record no upgrades
+    const anyUpgraded = rows[current].some((r) => r.upgraded);
+    if (!anyUpgraded) st.upgradedOnly = false;
+    $('upgradedOnly').checked = st.upgradedOnly;
+    $('upgradedWrap').hidden = !anyUpgraded;
     $('packs').checked = st.packs;
     $('packsWrap').hidden = !view.packs;
     for (const b of $('tabs').children) b.setAttribute('aria-selected', String(b.dataset.view === current));
@@ -1157,6 +1164,7 @@
   onChange('insurance', 'insurance');
   onChange('sort', 'sort');
   onChange('giftable', 'giftable', 'checked');
+  onChange('upgradedOnly', 'upgradedOnly', 'checked');
   onChange('group', 'group', 'checked');
   onChange('packs', 'packs', 'checked');
 
