@@ -47,6 +47,7 @@
 
   header.top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 22px 0 14px; }
   h1 { margin: 0; font-size: 24px; font-weight: 650; letter-spacing: 0.01em; }
+  .version { font-size: 14px; font-weight: 500; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 9px; vertical-align: middle; white-space: nowrap; }
   #meta { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
   .top-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 
@@ -155,6 +156,10 @@
   .drag-hint { color: var(--muted); }
   .plain-btn { display: inline-block; margin: 6px 8px 6px 0; padding: 8px 16px; border: 1px solid var(--accent); border-radius: 8px; text-decoration: none; font-weight: 600; }
   .notice { max-width: 900px; margin: 0 0 18px; padding: 10px 16px; border: 1px solid var(--good); border-radius: 10px; color: var(--good); }
+  .notice.warn { border-color: var(--warn); color: var(--warn); }
+  .notice.warn button { margin-left: 8px; }
+  .drag-note { display: block; margin-top: 6px; color: var(--warn); font-size: 13.5px; }
+  .version-hint { display: block; margin-top: 6px; color: var(--muted); font-size: 14px; }
   .foot { margin-top: 44px; color: var(--muted); font-size: 12.5px; max-width: 900px; }
   .msg { color: var(--accent); font-size: 13px; }
   .script-box { display: block; width: 100%; height: 120px; margin: 8px 0; padding: 8px; font: 12px/1.4 Consolas, monospace; color: var(--text); background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; resize: vertical; }
@@ -206,7 +211,7 @@
 <div class="wrap">
   <header class="top">
     <div>
-      <h1>EasyHangar</h1>
+      <h1>EasyHangar <span id="version" class="version"></span></h1>
       <p id="meta"></p>
     </div>
     <div class="top-actions">
@@ -230,11 +235,13 @@
             <span class="drag-hint">Drag me to the bookmarks bar</span>
           </div>
           <span id="howtoMsg" class="msg" aria-live="polite"></span>
+          <span id="fixedCopy" class="drag-note" hidden>You opened this page from a file on your computer, so this bookmark is a fixed copy: it will not pick up later EasyHangar updates. A bookmark dragged from the online EasyHangar page always stays current.</span>
         </li>
         <li>
           <strong>Open your hangar on the RSI website and click that bookmark.</strong>
           <a id="rsiLink" class="plain-btn" href="https://robertsspaceindustries.com/en/account/pledges" target="_blank" rel="opener">Open my RSI hangar</a>
           Sign in if asked, then click the EasyHangar bookmark. A small panel appears in the corner: press Start and wait. With hundreds of buy-backs it takes several minutes.
+          <span class="version-hint">The panel's title shows its version. It should say <strong class="version-now"></strong>, the same as at the top of this page. If it shows a lower number, your bookmark is out of date: delete it and drag the button from step 1 again.</span>
         </li>
         <li>
           <strong>Come back here.</strong>
@@ -248,6 +255,11 @@
     </div>
   </details>
   <p id="notice" class="notice" role="status" hidden></p>
+  <p id="stale" class="notice warn" hidden>
+    <span id="staleText"></span>
+    Delete that bookmark, drag the EasyHangar button to your bookmarks bar again, then export once more.
+    <button id="staleBtn" type="button">Show me the button</button>
+  </p>
 
   <div id="app" hidden>
     <nav class="tabs" id="tabs" role="tablist" aria-label="Views"></nav>
@@ -308,6 +320,14 @@
 
   const STORE_KEY = 'easyhangar-data';
   const GUIDE_KEY = 'easyhangar-guide';
+  // The current EasyHangar version, read from export.js so it is set in one place only. An
+  // export stamped lower came from a bookmark holding an old copy of the exporter (one made
+  // from a local file, or pasted by hand). 0 when export.js is missing: then nothing is flagged.
+  const EXPORTER_VERSION = (() => {
+    const source = typeof window.easyHangarExport === 'function' ? String(window.easyHangarExport) : '';
+    const m = /const VERSION = (\d+);/.exec(source);
+    return m ? Number(m[1]) : 0;
+  })();
   const $ = (id) => document.getElementById(id);
 
   // Build an element. All data goes in as text, never as HTML.
@@ -950,11 +970,16 @@
       el('button', { class: 'tab', type: 'button', role: 'tab', 'data-view': v.id, onclick: () => show(v.id) },
         v.label, el('span', { class: 'n', text: rows[v.id].length.toLocaleString() }))));
     const meta = [];
-    if (d.exportedAt) meta.push('Exported ' + fmtDateTime(d.exportedAt));
+    // Exports from before versions were stamped count as version 1
+    const madeWith = d.exporterVersion || 1;
+    if (d.exportedAt) meta.push('Exported ' + fmtDateTime(d.exportedAt) + ' with v' + madeWith);
     if (d.buybackTokens != null) meta.push(plural(d.buybackTokens, 'buy-back token', 'buy-back tokens'));
     if (d.buybackDetailsFailed) meta.push(d.buybackDetailsFailed + ' buy-back pages could not be read');
     $('meta').textContent = meta.join(' · ');
     $('app').hidden = false;
+    $('staleText').textContent = 'This export was made by EasyHangar v' + madeWith + ', and the current version is v' + EXPORTER_VERSION +
+      ', so newer details such as ship upgrades are missing. Your bookmark is holding an old copy.';
+    $('stale').hidden = madeWith >= EXPORTER_VERSION;
     settleGuide();
     show((location.hash || '').slice(1) || current);
   }
@@ -1221,7 +1246,24 @@
   // The script that runs on the RSI website. Hosted on the web, the bookmark is a short loader
   // that fetches export.js from next to this page, so it always runs the current version.
   // Opened from a file, there is nothing to fetch from, so the whole exporter goes in the bookmark.
+  $('staleBtn').addEventListener('click', () => {
+    $('howto').open = true;
+    $('bookmarklet').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+
   const hosted = location.protocol === 'https:';
+  $('fixedCopy').hidden = hosted;
+  // The version people should be on, shown next to the name and in the guide
+  if (EXPORTER_VERSION) {
+    $('version').textContent = 'v' + EXPORTER_VERSION;
+    document.querySelectorAll('.version-now').forEach((n) => { n.textContent = 'EasyHangar v' + EXPORTER_VERSION; });
+  } else {
+    $('version').hidden = true;
+    document.querySelectorAll('.version-hint').forEach((n) => { n.hidden = true; });
+  }
+  // The online bookmark always runs the latest version, so a number in its name would go out
+  // of date. A bookmark made from a file is a fixed copy, so its name says which copy it is.
+  if (!hosted && EXPORTER_VERSION) $('bookmarklet').textContent = 'EasyHangar v' + EXPORTER_VERSION;
   const viewerUrl = /^https?:$/.test(location.protocol) ? new URL('./', location.href).href : '';
   let exportScript = '';
   if (hosted) {

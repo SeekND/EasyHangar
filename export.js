@@ -18,6 +18,11 @@
     }
     if (window.__hangarExportRunning) return;
 
+    // The EasyHangar version. Raise it whenever the export gains new details. It is shown in
+    // this panel's title and stamped on every export, and the EasyHangar page reads it from
+    // here to show which version people should be on. Keep it on one line, in this form.
+    const VERSION = 3;
+
     const HANGAR_URL = '/en/account/pledges';
     const BUYBACK_URL = '/en/account/buy-back-pledges';
     const BUYBACK_PAGESIZE = 100;
@@ -95,7 +100,7 @@
     // Where the saved file went, shown once the export is done
     const noteEl = mk('div', 'note');
     noteEl.hidden = true;
-    panel.append(mk('div', 'title', 'EasyHangar'), statusEl, track, options, noteEl, buttons);
+    panel.append(mk('div', 'title', 'EasyHangar v' + VERSION), statusEl, track, options, noteEl, buttons);
     root.append(sheet, panel);
     document.body.append(host);
 
@@ -730,7 +735,8 @@
         }
 
         const out = {
-          exporterVersion: 3,
+          // Lets the page tell people when their bookmark holds an old copy of this file
+          exporterVersion: VERSION,
           exportedAt: new Date().toISOString(),
           source: location.origin + HANGAR_URL,
           pagesRead: hangar.pagesRead,
